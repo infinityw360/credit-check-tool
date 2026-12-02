@@ -50,7 +50,7 @@ credit_check_tool/
 ### 3.3 协同等待与频控设计
 - **验证码人工协同与结果自动监听**：
   - 执行信息公开网：程序自动监听 `/gkw/sx/searchSX` 接口及 `#result-block` / `#tbody-result` DOM 渲染状态，且确认 `#tianai-captcha-parent` 弹窗消失后，自动放行截图，**无需切回 CMD 按回车**；
-  - 信用山东/信用中国：程序监听 `genCaptcha.phtml` 及页面验证码浮层（`.layui-layer`、`.vcodepop`、`canvas` 等）存在状态；信用中国额外监听 `#taxCheck .jingqueresult-box` 变为可见后才自动截图；
+  - 信用山东/信用中国：程序监听 `genCaptcha.phtml` 及页面验证码浮层（`.layui-layer`、`.vcodepop`、`canvas` 等）存在状态；信用中国额外监听 `#taxCheck .jingqueresult-box` 变为可见后才自动截图。同时内置 **2.0 秒连续稳定防抖** 与 `genCaptcha` 二次刷新保护，防止输错验证码后重弹新弹窗的间隙误判提前截图；
   - 若超过 30 秒未检测到结果，自动回退 `input()` 人工回车保底。
 - **频控冷却**：同一家企业的三个不同网站之间**无等待间隔**（不同域名无同站频控压力）；仅在**不同企业批次之间**保留 `comp_delay` 随机冷却。
 
@@ -64,7 +64,11 @@ credit_check_tool/
 
 ## 4. 后续可优化提升方向
 
-1. **信用中国实测与适配（v1.1 待验证项）**：
-   - 实测 `tax_source="creditchina"` 或 `"both"` 时，验证信用中国页面 URL、输入框/按钮定位、`iframe` 情况以及 `_wait_for_captcha_and_render` 对其验证码和结果渲染的识别是否准确。
-2. **成果物导出增强**：
-   - 可增加自动将同一家企业的 3~4 张截图合并生成 PDF 或 Word 信用核查报告的功能。
+1. **成果物导出增强**：
+   - 可增加自动将同一家企业的 3~4 张截图合并生成 PDF 或 Word 信用核查报告的功能，方便直接归档或打印提交。
+2. **断点续查与单站失败重试**：
+   - 批量查询多家企业时，可根据当日 `查询结果_YYYY-MM-DD/` 目录下已生成的有效截图自动跳过已完成项（断点续查），并对偶发的网络超时/加载异常站点增加自动重试机制。
+3. **绿色便携化打包**：
+   - 使用 Windows Embeddable Python + 预装 Playwright 依赖打包到程序自身目录（仅需约 150~185MB 额外空间），实现拷贝到其他电脑后免装 Python 环境直接双击运行。
+4. **临时浏览器配置目录清理**：
+   - 定期自动清理 `%TEMP%\credit_profile_*` 历史临时目录，避免长期使用后本地磁盘缓存持续累积。
