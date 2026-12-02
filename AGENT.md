@@ -6,9 +6,10 @@
 
 ## 1. 项目概述
 
-- **项目名称**：企业信用多源信息自动化查询与网页截图存档工具
-- **运行环境**：Windows 个人本机（Python 3.13 + Playwright，调用本机已安装的 Google Chrome / Microsoft Edge）
-- **核心流程**：读取 `企业名单.txt` -> 逐家企业依次查询三个政务网站 -> 人工协同完成验证码 -> 保存 2.0x Retina 高清截图至 `查询结果_YYYY-MM-DD/` -> 生成 Markdown 汇总报告。
+- **项目名称**：企业信用多源信息自动化查询与网页截图存档工具（当前版本：`v1.1`）
+- **版本备份**：同级目录 `../credit_check_tool_v1.0/` 保存了 `v1.0` 稳定版完整核心文件备份，修改异常时可直接回退。
+- **运行环境**：Windows 个人本机（Python 3.13 + Playwright，调用本机标准路径安装的 Google Chrome 110+ / 回退 Microsoft Edge）
+- **核心流程**：读取 `企业名单.txt` -> 逐家企业依次查询 3 或 4 个政务网站 -> 人工协同完成验证码并自动检测结果渲染 -> 保存 2.0x Retina 高清截图至 `查询结果_YYYY-MM-DD/` -> 生成 Markdown 汇总报告。
 
 ---
 
@@ -44,12 +45,12 @@ credit_check_tool/
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | **中国政府采购网** | `https://www.ccgp.gov.cn/search/cr/` | 使用 `wait_until="domcontentloaded"`（**不要改为 `load`**，外部统计资源会阻塞超时）。依赖 `smart_fill_input` 跨 Frame + JS 扫描自动填入。 | 视口截图（`full_page=False`），一屏即可包含顶部 Logo 与结果。 |
 | 2 | **中国执行信息公开网** | `http://zxgk.court.gov.cn/shixin/` | 输入框 `#pName`，查询按钮为**红色** `button.btn-zxgk`（`rgb(228, 57, 60)`）。点击后弹出天爱滑动拼图（`#tianai-captcha-parent`）。 | 整页截图（`force_full_page=True`），截图前 `window.scrollTo(0, 0)` 确保保留顶部官网 Logo。 |
-| 3 | **信用山东**（默认） / **信用中国** | 见代码 | 信用山东输入框 `#kw`，查询按钮 `#submit_btn`。信用中国可能弹出 4 字汉字点选或滑块验证码。 | 整页截图（`force_full_page=True`），截图前 `window.scrollTo(0, 0)` 确保保留顶部官网 Logo。 |
+| 3 | **信用山东** / **信用中国**（v1.1 支持单选或 `both` 顺序双查） | 见代码 | 由 `get_tax_sources(config)` 解析 `tax_source`（支持 `"shandong"`、`"creditchina"`、`"both"` 或列表）。信用山东输入框 `#kw`，查询按钮 `#submit_btn`（已验证稳定）；信用中国专项查询输入框 `#taxCheck .searchBox input`（避开顶部全站搜索 `#search_input`），查询按钮 `<span class="infoCheckBtn">查 询</span>`，验证码弹窗 `.vcodepop`（`#vcode`），结果容器 `#taxCheck .jingqueresult-box`。 | 整页截图（`force_full_page=True`），截图前 `window.scrollTo(0, 0)` 确保保留顶部官网 Logo。 |
 
 ### 3.3 协同等待与频控设计
 - **验证码人工协同与结果自动监听**：
   - 执行信息公开网：程序自动监听 `/gkw/sx/searchSX` 接口及 `#result-block` / `#tbody-result` DOM 渲染状态，且确认 `#tianai-captcha-parent` 弹窗消失后，自动放行截图，**无需切回 CMD 按回车**；
-  - 信用山东/信用中国：程序监听 `genCaptcha.phtml` 及页面验证码浮层（`.layui-layer`、`canvas` 等）存在状态；只要验证码浮层未关闭就持续等待，待浮层消失且页面 `document.readyState === 'complete'` 后自动截图；
+  - 信用山东/信用中国：程序监听 `genCaptcha.phtml` 及页面验证码浮层（`.layui-layer`、`.vcodepop`、`canvas` 等）存在状态；信用中国额外监听 `#taxCheck .jingqueresult-box` 变为可见后才自动截图；
   - 若超过 30 秒未检测到结果，自动回退 `input()` 人工回车保底。
 - **频控冷却**：同一家企业的三个不同网站之间**无等待间隔**（不同域名无同站频控压力）；仅在**不同企业批次之间**保留 `comp_delay` 随机冷却。
 
@@ -63,5 +64,7 @@ credit_check_tool/
 
 ## 4. 后续可优化提升方向
 
-1. **成果物导出增强**：
-   - 可增加自动将同一家企业的 3 张截图合并生成 PDF 或 Word 信用核查报告的功能。
+1. **信用中国实测与适配（v1.1 待验证项）**：
+   - 实测 `tax_source="creditchina"` 或 `"both"` 时，验证信用中国页面 URL、输入框/按钮定位、`iframe` 情况以及 `_wait_for_captcha_and_render` 对其验证码和结果渲染的识别是否准确。
+2. **成果物导出增强**：
+   - 可增加自动将同一家企业的 3~4 张截图合并生成 PDF 或 Word 信用核查报告的功能。

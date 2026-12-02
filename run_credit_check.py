@@ -76,6 +76,24 @@ def load_config():
             print_warning(f"读取配置文件失败，使用默认配置: {e}")
     return default_config
 
+def get_tax_sources(config):
+    """解析税收违法失信查询源配置，返回待查询源列表"""
+    raw = config.get("tax_source", "shandong")
+    if isinstance(raw, (list, tuple)):
+        sources = [str(x).strip().lower() for x in raw if str(x).strip().lower() in ("shandong", "creditchina")]
+        return sources or ["shandong"]
+    val = str(raw).strip().lower()
+    if val in ("both", "all"):
+        return ["shandong", "creditchina"]
+    if val == "creditchina":
+        return ["creditchina"]
+    return ["shandong"]
+
+def format_tax_source_label(config):
+    """格式化显示税收违法失信查询源名称"""
+    mapping = {"shandong": "信用山东", "creditchina": "信用中国"}
+    return " + ".join(mapping[s] for s in get_tax_sources(config))
+
 def load_companies(file_path):
     """从 TXT 模板读取待查询企业名单"""
     if not os.path.isabs(file_path):
@@ -391,14 +409,16 @@ class CreditChecker:
             return {"site": "中国执行信息公开网", "status": f"异常: {e}", "file": filename}
 
     # ========================================================
-    # 3. 重大税收违法失信主体查询 (已验证成功，保持完全不变)
+    # 3. 重大税收违法失信主体查询 (支持 shandong / creditchina / both)
     # ========================================================
     def query_tax_violations(self, page, company_name):
-        source = self.config.get("tax_source", "shandong").lower()
-        if source == "creditchina":
-            return self._query_creditchina_tax(page, company_name)
-        else:
-            return self._query_shandong_tax(page, company_name)
+        results = []
+        for source in get_tax_sources(self.config):
+            if source == "creditchina":
+                results.append(self._query_creditchina_tax(page, company_name))
+            else:
+                results.append(self._query_shandong_tax(page, company_name))
+        return results
 
     def _wait_for_captcha_and_render(self, page, captcha_flag):
         """
@@ -414,13 +434,14 @@ class CreditChecker:
         saw_captcha = captcha_flag.get("shown", False)
         auto_ready = False
         start_t = time.time()
+        stable_clear_since = None
 
         while time.time() - start_t < 30:
             try:
                 state = page.evaluate("""() => {
                     const selectors = [
                         '.layui-layer', '.layui-layer-shade', '.modal.in', '.modal.show',
-                        '#captchaModal', '.captcha-box', '.verify-wrap',
+                        '#captchaModal', '.captcha-box', '.verify-wrap', '.vcodepop',
                         '.geetest_popup_wrap', '.yidun_popup', '#nc_1_wrapper'
                     ];
                     let captchaVisible = false;
@@ -446,22 +467,35 @@ class CreditChecker:
                             }
                         }
                     }
+                    const ccResBox = document.querySelector('#taxCheck .jingqueresult-box');
+                    const ccResultReady = !ccResBox || getComputedStyle(ccResBox).display !== 'none';
                     return {
                         captchaVisible,
-                        readyState: document.readyState
+                        readyState: document.readyState,
+                        ccResultReady
                     };
                 }""")
-                if state.get("captchaVisible"):
+                now = time.time()
+                recent_captcha_req = (now - captcha_flag.get("last_ts", 0)) < 2.5
+
+                if state.get("captchaVisible") or recent_captcha_req:
                     saw_captcha = True
+                    stable_clear_since = None
                 else:
-                    # 验证码已关闭（或本就无验证码且已过 3 秒），且页面加载完成
-                    elapsed = time.time() - start_t
-                    if state.get("readyState") == "complete" and (saw_captcha or elapsed >= 3.0):
-                        auto_ready = True
-                        break
+                    # 验证码已关闭（或本就无验证码且已过 3 秒），且页面与结果区加载完成
+                    # 需连续稳定 2.0 秒无新验证码弹出才放行，防止输错验证码后二次弹窗间隙误判截图
+                    elapsed = now - start_t
+                    if state.get("readyState") == "complete" and state.get("ccResultReady", True) and (saw_captcha or elapsed >= 3.0):
+                        if stable_clear_since is None:
+                            stable_clear_since = now
+                        elif now - stable_clear_since >= 2.0:
+                            auto_ready = True
+                            break
+                    else:
+                        stable_clear_since = None
             except Exception:
-                # 页面正在跳转重载中，继续等待
-                pass
+                # 页面正在跳转重载中，继续等待并重置稳定计时
+                stable_clear_since = None
             time.sleep(0.4)
 
         if auto_ready:
@@ -484,11 +518,12 @@ class CreditChecker:
             page.goto(url, timeout=35000, wait_until="domcontentloaded")
             time.sleep(2.5)
 
-            captcha_flag = {"shown": False}
+            captcha_flag = {"shown": False, "last_ts": 0}
             def _on_sd_resp(resp):
                 try:
                     if "genCaptcha" in resp.url:
                         captcha_flag["shown"] = True
+                        captcha_flag["last_ts"] = time.time()
                 except Exception:
                     pass
             page.on("response", _on_sd_resp)
@@ -536,13 +571,13 @@ class CreditChecker:
             page.goto(url, timeout=35000, wait_until="domcontentloaded")
             time.sleep(2.5)
 
-            cand_inputs = ['input[placeholder*="名称"]', 'input[placeholder*="主体"]', 'input.search_input', 'input[type="text"]']
+            cand_inputs = ['#taxCheck .searchBox input', '.jingquesearch-box .searchBox input', '.searchBox input[type="text"]']
             frame, input_loc, success = smart_fill_input(page, company_name, cand_inputs)
             if success:
                 print_success(f"已自动输入纳税人企业名称: {company_name}")
                 time.sleep(0.5)
 
-                cand_btns = ['button:has-text("查询")', 'button:has-text("搜索")', '.search-btn']
+                cand_btns = ['#taxCheck .infoCheckBtn', '.searchBox .infoCheckBtn', 'span.infoCheckBtn']
                 smart_click_button(frame or page, cand_btns, input_loc)
                 print_info("已点击信用中国查询按钮，等待验证码或数据响应...")
 
@@ -567,7 +602,7 @@ class CreditChecker:
         lines.append(f"# 企业信用查询截图汇总报告\n")
         lines.append(f"- **查询日期**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append(f"- **保存目录**: `{os.path.abspath(self.output_dir)}`")
-        lines.append(f"- **税收违法失信查询源**: {'信用山东' if self.config.get('tax_source') == 'shandong' else '信用中国'}\n")
+        lines.append(f"- **税收违法失信查询源**: {format_tax_source_label(self.config)}\n")
         lines.append("| 序号 | 企业名称 | 查询目标网站 | 状态 | 对应截图文件名 |")
         lines.append("| :--- | :--- | :--- | :--- | :--- |")
 
@@ -579,7 +614,7 @@ class CreditChecker:
         print_success(f"已生成查询汇总报告: {os.path.basename(report_path)}")
 
 def main():
-    print_header("企业信用多源信息自动化查询与网页截图工具 (v5.0 终极融合版)")
+    print_header("企业信用多源信息自动化查询与网页截图工具 (v1.1)")
     config = load_config()
     input_file = config.get("input_file", "企业名单.txt")
     companies = load_companies(input_file)
@@ -595,7 +630,7 @@ def main():
 
     print_info(f"读取到待查询企业数量: {len(companies)} 家")
     print_info(f"截图保存目录: {output_dir}")
-    tax_source_label = "信用山东" if config.get("tax_source") == "shandong" else "信用中国"
+    tax_source_label = format_tax_source_label(config)
     print_info(f"重大税收违法失信选择查询: [{tax_source_label}] (可在 config.json 中随时切换)")
     print_info("提示：请确保电脑网络正常。如遇政务网 403 拦截，请关闭 VPN/海外代理软件直连。")
     print("-" * 65)
@@ -659,10 +694,10 @@ def main():
             res_zxgk["company"] = company
             checker.records.append(res_zxgk)
 
-            # 3. 重大税收违法失信主体 (保持成功逻辑不变)
-            res_tax = checker.query_tax_violations(page, company)
-            res_tax["company"] = company
-            checker.records.append(res_tax)
+            # 3. 重大税收违法失信主体 (支持 shandong / creditchina / both)
+            for res_tax in checker.query_tax_violations(page, company):
+                res_tax["company"] = company
+                checker.records.append(res_tax)
 
             if i < total:
                 comp_delay = random.uniform(config.get("min_delay", 4) + 1, config.get("max_delay", 8) + 2)
