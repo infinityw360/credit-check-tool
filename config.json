@@ -1,0 +1,13 @@
+{
+  "description": "企业信用多源查询工具配置文件",
+  "tax_source": "shandong",
+  "min_delay": 4,
+  "max_delay": 8,
+  "browser_channel": "chrome",
+  "headless": false,
+  "full_page_screenshot": false,
+  "input_file": "企业名单.txt",
+  "window_width": 1600,
+  "window_height": 950,
+  "device_scale_factor": 2.0
+}
